@@ -41,7 +41,7 @@
     "build:types": "tsc -b",
     "build:tui": "tsup",
     "clean": "tsc -b --clean",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc -b tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest"
   },

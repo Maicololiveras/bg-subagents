@@ -261,7 +261,7 @@ describe("createV14Delivery — primary failure + fallback", () => {
     );
   });
 
-  it("keeps the task marked when primary rejects to prevent competing noReply", async () => {
+  it("rolls back the delivery claim when primary rejects so retry can deliver", async () => {
     const registry = new TaskRegistry();
     const { client } = mkClient({
       promptImpl: async () => {
@@ -277,7 +277,7 @@ describe("createV14Delivery — primary failure + fallback", () => {
 
     await coord.onComplete(mkCompletion("tsk_retry"));
 
-    expect(registry.markDelivered(unsafeTaskId("tsk_retry"))).toBe(false);
+    expect(registry.markDelivered(unsafeTaskId("tsk_retry"))).toBe(true);
   });
 });
 

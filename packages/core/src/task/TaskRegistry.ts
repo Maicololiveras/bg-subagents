@@ -125,6 +125,14 @@ export class TaskRegistry {
   }
 
   /**
+   * Roll back a previous delivery claim. Returns `true` if the id was marked
+   * and is now available for retry, `false` if it was not marked.
+   */
+  unmarkDelivered(id: TaskId): boolean {
+    return this.#delivered.delete(id);
+  }
+
+  /**
    * Non-mutating read of delivery state. Returns `true` if a task has
    * already been delivered, `false` otherwise. Useful as a pre-check
    * before invoking an expensive delivery path — callers who need a
