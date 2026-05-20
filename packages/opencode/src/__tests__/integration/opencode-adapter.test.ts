@@ -153,6 +153,7 @@ async function buildTestServer(
     hooks: await buildServer(ctx, {
       ackTimeoutMs: 20,
       registry,
+      run: async () => "subagent-done",
       ...extra,
     }),
     registry,

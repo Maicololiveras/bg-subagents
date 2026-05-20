@@ -34,7 +34,7 @@
   "scripts": {
     "build": "tsup",
     "build:watch": "tsup --watch",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc -b tsconfig.json",
     "clean": "rm -rf dist .tsbuildinfo"
   },
   "dependencies": {

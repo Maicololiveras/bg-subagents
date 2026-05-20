@@ -39,7 +39,7 @@ import { chatMessageFallback } from "./chat-message-fallback.js";
 import { steerChatParams } from "./chat-params.js";
 import { wireBusEvents } from "./event.js";
 import { interceptTaskTool } from "./tool-before.js";
-import { registerTaskBgTool } from "./tool-register.js";
+import { registerTaskBgTool, type RunOpenCodeSubagent } from "./tool-register.js";
 
 // -----------------------------------------------------------------------------
 // Overrides for dependency-injected construction (test seam)
@@ -53,6 +53,7 @@ export interface BuildLegacyHooksOverrides {
   readonly registry?: TaskRegistry;
   readonly history?: HistoryStore;
   readonly ackTimeoutMs?: number;
+  readonly run?: RunOpenCodeSubagent;
 }
 
 // -----------------------------------------------------------------------------
@@ -107,7 +108,7 @@ export async function buildLegacyHooks(
 
   const taskBgTool = registerTaskBgTool({
     registry,
-    run: (toolCtx, input, signal) => runOpenCodeSubagent(toolCtx, input, signal),
+    run: overrides.run ?? ((toolCtx, input, signal) => runOpenCodeSubagent(toolCtx, input, signal)),
     logger,
   });
 

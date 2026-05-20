@@ -135,9 +135,9 @@ export function createV14Delivery(
       await client.session.prompt(payload);
       logger?.info?.("delivery:primary-delivered", { task_id: taskId });
     } catch (err) {
-      // Primary failed after this coordinator claimed delivery. Keep the id
-      // marked to preserve the single-noReply guarantee; recovery should be
-      // explicit instead of a competing blind fallback.
+      // Primary failed after this coordinator claimed delivery. Roll the claim
+      // back so a later explicit retry/fallback can deliver the same result.
+      registry.unmarkDelivered(taskId);
       logger?.warn?.("delivery:primary-failed", {
         task_id: taskId,
         error: err instanceof Error ? err.message : String(err),
