@@ -100,10 +100,10 @@ importers:
       '@maicolextic/bg-subagents-protocol':
         specifier: workspace:*
         version: link:../protocol
-    devDependencies:
       '@opencode-ai/plugin':
-        specifier: 1.14.20
-        version: 1.14.20(@opentui/core@0.1.105(stage-js@1.0.2)(typescript@5.7.3)(web-tree-sitter@0.25.10))(@opentui/solid@0.1.105(solid-js@1.9.12)(stage-js@1.0.2)(typescript@5.7.3)(web-tree-sitter@0.25.10))
+        specifier: 1.14.28
+        version: 1.14.28(@opentui/core@0.1.105(stage-js@1.0.2)(typescript@5.7.3)(web-tree-sitter@0.25.10))(@opentui/solid@0.1.105(solid-js@1.9.12)(stage-js@1.0.2)(typescript@5.7.3)(web-tree-sitter@0.25.10))
+    devDependencies:
       '@opencode-ai/sdk':
         specifier: 1.14.20
         version: 1.14.20
