@@ -13,12 +13,10 @@
  * Spec: openspec/changes/opencode-plan-review-live-control/specs/host-compat/spec.md
  */
 
-import * as os from "node:os";
-import * as path from "node:path";
-
 import {
   HARDCODED_DEFAULT_POLICY,
   HistoryStore,
+  loadPolicy,
   PolicyResolver,
   TaskRegistry,
   createLogger,
@@ -34,7 +32,7 @@ import { createV14Delivery } from "./delivery.js";
 import { buildSystemTransform } from "./system-transform.js";
 import { buildV14EventHandler } from "./event-handler.js";
 import { buildMessagesTransformHook } from "./messages-transform.js";
-import { getSharedPolicyStore } from "./slash-commands.js";
+import { getSharedPolicyStore, interceptTaskCommand } from "./slash-commands.js";
 import { registerFromServer } from "../../tui-plugin/shared-state.js";
 
 // -----------------------------------------------------------------------------
@@ -97,6 +95,7 @@ export async function buildV14Hooks(
     input: { sessionID?: string; model: unknown },
     output: { messages: Array<{ parts: unknown[] }> },
   ) => Promise<void>;
+  "chat.message"?: (event: unknown) => Promise<void>;
 }> {
   const logger: Logger = overrides.logger ?? createLogger("v14:boot");
   const sessionID = overrides.sessionID ?? "session_unknown";
@@ -194,13 +193,36 @@ export async function buildV14Hooks(
   // Plan Review hook (Phase 8-9)
   // ---------------------------------------------------------------------------
 
-  const planReviewPolicy: FlatPolicyConfig = overrides.planReviewPolicy ?? {};
+  const planReviewPolicy: FlatPolicyConfig =
+    overrides.planReviewPolicy ?? buildPlanReviewPolicy(await loadPolicySafe());
   const policyStore = getSharedPolicyStore();
   const messagesTransform = buildMessagesTransformHook({
     policy: planReviewPolicy,
     policyStore,
     logger,
   });
+
+  const chatMessage = async (event: unknown): Promise<void> => {
+    const message = normalizeChatMessageEvent(event);
+    if (message.role !== undefined && message.role !== "user") return;
+    if (message.text === undefined || !message.text.trim().startsWith("/task")) return;
+
+    const result = await interceptTaskCommand(
+      message.text,
+      message.sessionID ?? sessionID,
+      registry,
+      policyStore,
+    );
+    if (!result.handled) return;
+
+    await input.client.session.prompt({
+      path: { id: message.sessionID ?? sessionID },
+      body: {
+        noReply: true,
+        parts: [{ type: "text", text: result.reply }],
+      },
+    });
+  };
 
   // ---------------------------------------------------------------------------
   // SharedPluginState (Phase 11.3) — wire server-side state for TUI plugin
@@ -250,23 +272,12 @@ export async function buildV14Hooks(
     toolDefinitionLogger.info("tool.definition fired", { toolID: input.toolID });
     if (input.toolID !== "task" && input.toolID !== "task_bg") return;
     try {
-      const fs = await import("node:fs");
-      const filePath = resolvePolicyJsoncPath();
-      if (!fs.existsSync(filePath)) {
-        toolDefinitionLogger.info("policy.jsonc not found — skip steering", {
-          path: filePath,
-        });
-        return;
-      }
-      const raw = fs.readFileSync(filePath, "utf8");
-      const policy = JSON.parse(raw) as {
-        default_mode_by_agent_name?: Record<string, "bg" | "fg">;
-      };
+      const { policy } = await loadPolicySafe();
       const bgAgents = Object.entries(policy.default_mode_by_agent_name ?? {})
-        .filter(([, mode]) => mode === "bg")
+        .filter(([, mode]) => mode === "background")
         .map(([name]) => name);
       const fgAgents = Object.entries(policy.default_mode_by_agent_name ?? {})
-        .filter(([, mode]) => mode === "fg")
+        .filter(([, mode]) => mode === "foreground")
         .map(([name]) => name);
       toolDefinitionLogger.info("policy loaded", {
         toolID: input.toolID,
@@ -336,13 +347,7 @@ export async function buildV14Hooks(
   ): Promise<void> => {
     if (input.tool !== "task") return;
     try {
-      const fs = await import("node:fs");
-      const filePath = resolvePolicyJsoncPath();
-      if (!fs.existsSync(filePath)) return;
-      const raw = fs.readFileSync(filePath, "utf8");
-      const policy = JSON.parse(raw) as {
-        default_mode_by_agent_name?: Record<string, "bg" | "fg">;
-      };
+      const { policy } = await loadPolicySafe();
       const args = output.args as { subagent_type?: string };
       const subagentType = args?.subagent_type;
       if (!subagentType) {
@@ -352,7 +357,7 @@ export async function buildV14Hooks(
         return;
       }
       const mode = policy.default_mode_by_agent_name?.[subagentType];
-      if (mode !== "bg") {
+      if (mode !== "background") {
         toolBeforeLogger.info("task call passes policy", {
           callID: input.callID,
           subagent_type: subagentType,
@@ -391,6 +396,7 @@ export async function buildV14Hooks(
       task_bg: taskBgTool,
     },
     event: eventHandler,
+    "chat.message": chatMessage,
     "experimental.chat.system.transform": systemTransform,
     "experimental.chat.messages.transform": messagesTransform as never,
     "tool.execute.before": toolExecuteBefore,
@@ -414,42 +420,86 @@ export async function buildV14Hooks(
  * the file each call, so hot-reload works without explicit file watching.
  */
 function buildDefaultResolver(): PolicyResolver {
-  return new PolicyResolver(async () => {
-    const filePath = resolvePolicyJsoncPath();
-    try {
-      const fs = await import("node:fs");
-      if (!fs.existsSync(filePath)) {
-        return {
-          policy: HARDCODED_DEFAULT_POLICY,
-          source: "default",
-          warnings: [],
-        };
-      }
-      const raw = fs.readFileSync(filePath, "utf8");
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      // Merge with hardcoded baseline (file overrides individual fields)
-      const policy = {
-        ...HARDCODED_DEFAULT_POLICY,
-        ...parsed,
-      } as typeof HARDCODED_DEFAULT_POLICY;
-      return {
-        policy,
-        source: "file",
-        warnings: [],
-      } as LoadedPolicy;
-    } catch (err) {
-      // On any read/parse error, fall back to hardcoded — never crash the host
-      return {
-        policy: HARDCODED_DEFAULT_POLICY,
-        source: "default",
-        warnings: [
-          `failed to load ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
-        ],
-      };
-    }
-  });
+  return new PolicyResolver(loadPolicySafe);
 }
 
-function resolvePolicyJsoncPath(): string {
-  return path.join(os.homedir(), ".config", "bg-subagents", "policy.jsonc");
+async function loadPolicySafe(): Promise<LoadedPolicy> {
+  try {
+    return await loadPolicy();
+  } catch (err) {
+    return {
+      policy: HARDCODED_DEFAULT_POLICY,
+      source: "default",
+      warnings: [`failed to load policy: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+}
+
+function buildPlanReviewPolicy(loaded: LoadedPolicy): FlatPolicyConfig {
+  const policy: FlatPolicyConfig = {
+    "sdd-apply": "foreground",
+    "sdd-verify": "foreground",
+  };
+
+  for (const [agentName, mode] of Object.entries(
+    loaded.policy.default_mode_by_agent_name ?? {},
+  )) {
+    if (mode === "background" || mode === "foreground") {
+      policy[agentName] = mode;
+    }
+  }
+
+  return policy;
+}
+
+function normalizeChatMessageEvent(event: unknown): {
+  text: string | undefined;
+  role: string | undefined;
+  sessionID: string | undefined;
+} {
+  const root = asRecord(event) ?? {};
+  const payload = asRecord(root["event"]) ?? root;
+  const properties = asRecord(payload["properties"]);
+  const message = asRecord(payload["message"]) ?? asRecord(properties?.["message"]) ?? payload;
+
+  const text =
+    stringValue(message["text"]) ??
+    stringValue(message["content"]) ??
+    stringValue(properties?.["text"]) ??
+    stringValue(payload["text"]) ??
+    textFromParts(message["parts"]) ??
+    textFromParts(payload["parts"]);
+
+  const role =
+    stringValue(message["role"]) ?? stringValue(properties?.["role"]) ?? stringValue(payload["role"]);
+
+  const sessionID =
+    stringValue(message["sessionID"]) ??
+    stringValue(message["session_id"]) ??
+    stringValue(properties?.["sessionID"]) ??
+    stringValue(properties?.["session_id"]) ??
+    stringValue(payload["sessionID"]) ??
+    stringValue(payload["session_id"]);
+
+  return { text, role, sessionID };
+}
+
+function textFromParts(parts: unknown): string | undefined {
+  if (!Array.isArray(parts)) return undefined;
+  const text = parts
+    .map((part) => {
+      const record = asRecord(part);
+      return record?.["type"] === "text" ? stringValue(record["text"]) : undefined;
+    })
+    .filter((value): value is string => value !== undefined)
+    .join("");
+  return text.length > 0 ? text : undefined;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
 }

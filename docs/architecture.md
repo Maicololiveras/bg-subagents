@@ -72,12 +72,12 @@ OpenCode session
       │         │
       └─── TUI PLUGIN  (loaded from tui.json via "@maicolextic/bg-subagents-opencode/tui")
                 │
-           tui-plugin/
-             index.ts           ← TUI entry point; id: "bg-subagents-tui" REQUIRED
-             shared-state.ts    ← reads globalThis symbol → TaskRegistry + PolicyStore
-             sidebar.ts         ← sidebar_content slot; getSidebarData()
-             keybinds.ts        ← Ctrl+B / Ctrl+F / ↓ via api.command.register
-             plan-review-dialog.ts ← (reserved; wired in v1.1)
+            tui-plugin/
+              index.ts           ← TUI entry point; id: "bg-subagents-tui" REQUIRED
+              shared-state.ts    ← reads globalThis symbol → TaskRegistry + PolicyStore
+              sidebar.ts         ← sidebar_content slot; getSidebarData()
+              keybinds.ts        ← Ctrl+B / Ctrl+F / ↓ via api.command.register
+              plan-review-dialog.ts ← reserved; not runtime-verified here
 ```
 
 ---
@@ -85,17 +85,25 @@ OpenCode session
 ## Data flow (server side)
 
 ```
-LLM generates tool call
+~/.config/bg-subagents/policy.jsonc
+      │
+      ▼
+loadPolicy() → normalizes legacy bg/fg to background/foreground
+      │
+      ▼
+PolicyResolver.resolveBatch(tasks[])
+      ▲
+      │
+LLM generates task tool calls
       │
       ▼
 messages-transform hook (experimental.chat.messages.transform)
       │
       ▼
-PolicyResolver.resolveBatch(tasks[])
+rewriteParts(decisions[])
       │
-      ├── mode = "background" → rewriteParts replaces task → task_bg in message parts
-      ├── mode = "foreground" → parts pass through unchanged
-      └── mode = "ask"        → (no picker in v1.0; falls back to policy default)
+      ├── mode = "background" → rewriteParts replaces task → task_bg
+      └── mode = "foreground" → parts pass through unchanged as native task
       │
       ▼
 Rewritten message parts forwarded to OpenCode host
@@ -110,6 +118,49 @@ TaskRegistry.onComplete(event)
       │              OR bus.emit("bg-subagents/task-complete") [legacy path]
       └─→ fallback: session.writeAssistantMessage(...)  [2000ms timer]
 ```
+
+### Verified SDD control flow
+
+```text
+policy.jsonc
+  default_mode_by_agent_name:
+    sdd-explore = bg/background
+    sdd-apply   = fg/foreground
+    sdd-verify  = fg/foreground
+        │
+        ▼
+loadPolicy() normalizes modes
+        │
+        ▼
+messages.transform
+        │
+        ├─ sdd-explore → task_bg
+        ├─ sdd-apply   → task
+        └─ sdd-verify  → task
+
+/task policy bg|fg|default
+        │
+        ▼
+chat.message hook updates TaskPolicyStore for the session
+        │
+        ▼
+messages.transform applies the session override before per-agent policy
+
+control-tui session.created
+        │
+        ▼
+auto-flip helper checks bg policy and parent session
+        │
+        ├─ mark parent before respawn to prevent loops
+        └─ promptAsync detaches the replacement background task
+```
+
+| Mode | Runtime path | UX contract |
+|------|--------------|-------------|
+| `background` | `messages.transform` rewrites `task` to `task_bg`, or control-tui auto-flip detaches a native task. | Does not block the interactive interface. |
+| `foreground` | Native OpenCode `task`. | Blocks by design while the delegated task owns the turn. |
+
+The verified config source is `~/.config/bg-subagents/policy.jsonc`, especially `default_mode_by_agent_name`. Canonical values are `background` and `foreground`; legacy shorthand values `bg` and `fg` are accepted and normalized on load. Historical `bgSubagents.policy` references describe an older flat config shape and should not be treated as the current happy path unless a specific compatibility path is being tested.
 
 ## UI flow (TUI side)
 
@@ -143,6 +194,46 @@ Returns data object to TUI host for rendering
 (Phase v1.1: upgrades to real SolidJS JSX component via @opentui/solid)
 ```
 
+## Clean transcript + activity box boundary (PR1-PR5)
+
+The clean transcript contract is now explicit and shared across core/control-tui/opencode consumers:
+
+- Main transcript default: **user turns + assistant final answers + compact activity refs only**.
+- Internal runtime activity is represented as projected activity boxes/cards.
+- Raw chain-of-thought, raw stdout, full logs, and full child transcript payloads are not emitted by default.
+
+Core view-model architecture:
+
+- `AgentActivityProjection` is the canonical shaping seam.
+- `ActivityBoxVM` is the compact, transcript/sidebar-safe card contract.
+- `DetailVM` is bounded inspect/focus detail (windowed signals + compact previews + refs).
+- `TranscriptSummaryVM` is compact host-delivery summary output when host delivery is required.
+
+Consumer split (intentional):
+
+- `packages/control-tui` is the canonical richer interaction model (FG/BG parity, inspect/expand behavior).
+- `packages/opencode/src/tui-plugin/*` is a lightweight projection consumer, not a divergent model.
+
+Policy gate contract:
+
+- `inspect`, `focus`, `enter`: read-only defaults enabled.
+- `kill`, `cancel`, `move-to-BG`: side-effectful and policy-gated.
+- Side-effect actions are revalidated at execution time in host/runtime paths.
+
+Host seam limit:
+
+- Full transcript suppression/replacement is constrained by current OpenCode plugin seams.
+- Where full suppression is not supported, bounded `TranscriptSummaryVM`-style summaries are used instead of raw internals.
+
+PR5 verification/docs status:
+
+- Verification suites for core projection, bounded output, v14 delivery, control-tui parity/actions, and opencode plugin consumer/policy tests are passing in the PR5 verification slice.
+- Focused suites run in PR5: core `activity-projection`, core `delivery-format`, opencode v14 `delivery`, control-tui `task-ui/events/orchestrator-activity/actions`, and opencode tui-plugin `sidebar/keybinds/index/shared-state`.
+- Real visual smoke remains intentionally deferred until host blockers are resolved:
+  - OpenCode auth 401 during end-to-end host runs.
+  - Plugin loadout mismatch/wrong plugin loaded in some local runs.
+  - Potential stale/zombie active task card (`active sdd-apply 898m58`) observed in UI despite no live delegation/process from inspection; tracked as smoke follow-up.
+
 ---
 
 ## Component responsibilities
@@ -156,14 +247,14 @@ Returns data object to TUI host for rendering
 | `host-compat/v14/event-handler.ts` | Read-only event consumer; logs session lifecycle events (session.idle, session.created, etc). |
 | `host-compat/v14/delivery.ts` | Coordinates primary (`client.session.message.create`) + fallback delivery with deduplication. |
 | `host-compat/v14/messages-transform.ts` | Intercepts LLM message parts, calls `PolicyResolver.resolveBatch`, rewrites task → task_bg. |
-| `host-compat/v14/slash-commands.ts` | Implements `/task list`, `/task show`, `/task kill`, `/task logs`, `/task move-bg`, `/task policy` via `api.command` interception. Exports `TaskPolicyStore`. |
+| `host-compat/v14/slash-commands.ts` | Implements `/task list`, `/task show`, `/task kill`, `/task logs`, `/task move-bg`, `/task policy` via the server `chat.message` hook. Exports `TaskPolicyStore`. |
 | `host-compat/v14/index.ts` | `buildV14Hooks(ctx)` — assembles all v14 hooks and initializes SharedPluginState. |
 | `host-compat/legacy/` | Mirror of v14 using the pre-1.14 OpenCode API surface. Per-call picker intercept instead of batch PolicyResolver. |
 | `tui-plugin/index.ts` | TUI entry point. `id: "bg-subagents-tui"` REQUIRED. Wires sidebar, keybinds, lifecycle. |
 | `tui-plugin/shared-state.ts` | Singleton bridge via `Symbol.for("@maicolextic/bg-subagents/shared")` on `globalThis`. Server writes; TUI reads. |
 | `tui-plugin/sidebar.ts` | `sidebar_content` slot plugin. `getSidebarData()` maps TaskRegistry to sorted `SidebarTaskRow[]`. |
 | `tui-plugin/keybinds.ts` | Three TuiCommand entries: Ctrl+B (BG tasks), Ctrl+F (FG tasks), ↓ (all tasks). Dialogs via `api.ui.dialog.replace`. |
-| `tui-plugin/plan-review-dialog.ts` | Reserved for v1.1 — plan-review trigger wiring (not wired in v1.0). |
+| `tui-plugin/plan-review-dialog.ts` | Reserved/deferred — do not document as a verified runtime picker. |
 
 ---
 
@@ -179,7 +270,7 @@ Returns data object to TUI host for rendering
 | `event` | `v14/event-handler.ts` | Logs session lifecycle events (read-only). |
 | delivery (primary) | `v14/delivery.ts` | `client.session.message.create` on task completion. |
 | delivery (fallback) | `v14/delivery.ts` | 2000ms timer writes synthetic assistant message if primary fails. |
-| `api.command` | `v14/slash-commands.ts` | Intercepts `/task *` and `/task policy *` slash commands. |
+| `chat.message` | `v14/slash-commands.ts` | Intercepts `/task *` and `/task policy *` slash commands. |
 
 ### Legacy hooks (OpenCode <1.14)
 
