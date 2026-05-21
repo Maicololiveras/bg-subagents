@@ -48,6 +48,7 @@ import {
 } from "./codex-status.js";
 import {
   PROJECTED_STATUS_MARKER,
+  formatTaskDetailRows,
   formatTaskElapsed,
   projectAgentTaskGroups,
   shortTaskId,
@@ -714,6 +715,103 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
     );
   };
 
+  const openTaskOverlay = (initialTask: ActiveTask) => {
+    const dialog = (api.ui as { dialog?: { replace: (r: () => unknown, onClose?: () => void) => void; clear: () => void; setSize?: (size: "medium" | "large" | "xlarge") => void } }).dialog;
+    const Dialog = (api.ui as { Dialog?: (p: unknown) => unknown }).Dialog;
+    if (!dialog || !Dialog) {
+      openTaskMenu(initialTask);
+      return;
+    }
+
+    const [selectedID, setSelectedID] = createSignal(initialTask.childSessionID);
+    dialog.setSize?.("xlarge");
+
+    const selectedTask = () => {
+      const tasks = registry.tasks();
+      return tasks.find((task) => task.childSessionID === selectedID()) ?? initialTask;
+    };
+    const groups = () => projectAgentTaskGroups(registry.tasks(), {
+      maxVisibleTasks: 20,
+      maxTasksPerAgent: 5,
+    });
+
+    dialog.replace(
+      () =>
+        Dialog({
+          size: "xlarge",
+          onClose: () => dialog.clear(),
+          children: (
+            <box flexDirection="column" padding={1}>
+              <text bold fg="#e5e7eb">bg-control | agent activity</text>
+              <text dim>click a block to inspect; actions stay inside this panel</text>
+
+              <For each={groups()}>
+                {(group) => (
+                  <box flexDirection="column" borderStyle="single" paddingX={1}>
+                    <text>
+                      <span bold>{group.agent}</span>{" "}
+                      <span dim>x{group.totalCount}</span>
+                    </text>
+                    <box flexDirection="row" gap={1}>
+                      <For each={group.tasks}>
+                        {(task) => {
+                          const projected = () => projectTaskActivityVms([task], Date.now())[0];
+                          const isSelected = () => selectedID() === task.childSessionID;
+                          const badge = () => projected()?.box.badge ?? "FG";
+                          const status = () => projected()?.status ?? task.status;
+                          return (
+                            <box
+                              flexDirection="column"
+                              borderStyle="single"
+                              paddingX={1}
+                              onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
+                                if (e.button === 0 || e.button === 2) {
+                                  e.preventDefault?.();
+                                  setSelectedID(task.childSessionID);
+                                }
+                              }}
+                            >
+                              <text>
+                                <span fg={isSelected() ? "#facc15" : STATUS_COLOR[task.status]}>{PROJECTED_STATUS_MARKER[status()]}</span>{" "}
+                                <span fg={badge() === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{badge()}</span>
+                              </text>
+                              <text dim>{formatTaskElapsed(task, Date.now())}</text>
+                              <text dim>#{shortTaskId(task)}</text>
+                            </box>
+                          );
+                        }}
+                      </For>
+                      <Show when={group.hiddenCount > 0}>
+                        <box borderStyle="single" paddingX={1}>
+                          <text dim>+{group.hiddenCount}</text>
+                        </box>
+                      </Show>
+                    </box>
+                  </box>
+                )}
+              </For>
+
+              <box flexDirection="column" borderStyle="single" paddingX={1}>
+                <text bold fg="#e5e7eb">selected: {selectedTask().agent}</text>
+                <For each={formatTaskDetailRows(selectedTask(), Date.now())}>
+                  {(row) => (
+                    <text>
+                      <span fg="#93c5fd">{row.title}</span>{" "}
+                      <span dim>{row.description}</span>
+                    </text>
+                  )}
+                </For>
+                <text dim>Use command palette for move/kill/dismiss actions; Esc closes this panel.</text>
+              </box>
+            </box>
+          ),
+        }),
+      () => {
+        logger.info("task overlay: closed (esc)");
+      },
+    );
+  };
+
   const applyToAll = (mode: Mode, label: string) => {
     const next: Record<string, Mode> = {};
     for (const agent of AGENTS) {
@@ -749,7 +847,7 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
             activeTasks={registry.tasks}
             codexStatus={codexStatus}
             orchestratorLines={() => formatOrchestratorActivityLines(orchestratorActivity.snippets())}
-            onTaskRightClick={openTaskMenu}
+            onTaskRightClick={openTaskOverlay}
             sessionID={slotProps?.session_id}
             api={api}
           />
