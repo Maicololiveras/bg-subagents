@@ -47,7 +47,8 @@
   },
   "dependencies": {
     "@maicolextic/bg-subagents-core": "workspace:*",
-    "@maicolextic/bg-subagents-protocol": "workspace:*"
+    "@maicolextic/bg-subagents-protocol": "workspace:*",
+    "@opencode-ai/plugin": "1.14.28"
   },
   "peerDependencies": {
     "@opencode-ai/plugin": ">=1.14.0",
@@ -62,7 +63,6 @@
     }
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "1.14.20",
     "@opencode-ai/sdk": "1.14.20",
     "@types/node": "22.10.5",
     "tsup": "8.5.1",

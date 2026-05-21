@@ -31,13 +31,11 @@ function isNonNullObject(value: unknown): value is Record<string, unknown> {
 }
 
 function hasV14Shape(ctx: Record<string, unknown>): boolean {
-  // v14 PluginInput always exposes `client`. It does NOT carry `bus` or
-  // `session_id` at the top level.
-  return (
-    isNonNullObject(ctx["client"]) &&
-    !("bus" in ctx) &&
-    !("session_id" in ctx)
-  );
+  // OpenCode 1.14+ PluginInput exposes `client`. Newer hosts may also carry
+  // compatibility fields such as `bus` or `session_id`; `client` is the
+  // authoritative v14+ signal, because returning legacy hooks to a v14 host
+  // gives the host an array-shaped `tool` surface and breaks tool resolution.
+  return isNonNullObject(ctx["client"]);
 }
 
 function hasLegacyShape(ctx: Record<string, unknown>): boolean {

@@ -65,6 +65,15 @@ describe("detectHostVersion — auto detection", () => {
     expect(detectHostVersion(v14Ctx())).toBe("v14");
   });
 
+  it("returns 'v14' for OpenCode 1.15 ctx with client plus compatibility fields", () => {
+    expect(
+      detectHostVersion({
+        ...legacyCtx(),
+        ...v14Ctx(),
+      }),
+    ).toBe("v14");
+  });
+
   it("returns 'legacy' for a ctx with session_id + bus + session", () => {
     expect(detectHostVersion(legacyCtx())).toBe("legacy");
   });
