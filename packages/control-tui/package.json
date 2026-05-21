@@ -1,6 +1,6 @@
 {
   "name": "@maicolextic/bg-subagents-control-tui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "description": "Active control panel TUI plugin for OpenCode — sidebar widget + DialogSelect editor for bg-subagents policies, blocking modes, and SDD stage routing. Complementary to opencode-subagent-statusline (read-only monitor).",
   "license": "MIT",
