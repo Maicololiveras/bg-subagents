@@ -48,8 +48,9 @@ import {
 } from "./codex-status.js";
 import {
   PROJECTED_STATUS_MARKER,
-  formatTaskCardLines,
   formatTaskElapsed,
+  projectAgentTaskGroups,
+  shortTaskId,
 } from "./task-ui.js";
 import { projectTaskActivityVms, projectTaskStatus } from "./activity-projection.js";
 import {
@@ -166,8 +167,11 @@ function SidebarWidget(props: WidgetProps) {
     return counts;
   });
 
-  const taskCards = createMemo(() =>
-    props.activeTasks().slice(-TASK_CARD_LIMIT).reverse(),
+  const taskGroups = createMemo(() =>
+    projectAgentTaskGroups(props.activeTasks(), {
+      maxVisibleTasks: TASK_CARD_LIMIT,
+      maxTasksPerAgent: 5,
+    }),
   );
 
   // Token usage — read from api.state.session.messages(sessionID).
@@ -190,37 +194,52 @@ function SidebarWidget(props: WidgetProps) {
       <text bold fg="#e5e7eb">bg-control</text>
 
       {/* Active tasks (live tracking) — right-click for context menu */}
-      <Show when={taskCards().length > 0}>
-        <text dim>tasks - click/right-click</text>
-        <For each={taskCards()}>
-          {(task) => {
-            const lines = () => formatTaskCardLines(task, now());
-            const projected = () => projectTaskActivityVms([task])[0];
-            return (
-            <box
-              flexDirection="column"
-              borderStyle="single"
-              paddingX={1}
-              onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
-                // Right button (2) opens context menu; left click is safe in the sidebar.
-                if (e.button === 2 || e.button === 0) {
-                  e.preventDefault?.();
-                  props.onTaskRightClick(task);
-                }
-              }}
-            >
+      <Show when={taskGroups().length > 0}>
+        <text dim>tasks - grouped; click/right-click block</text>
+        <For each={taskGroups()}>
+          {(group) => (
+            <box flexDirection="column" borderStyle="single" paddingX={1}>
               <text>
-                <span fg={STATUS_COLOR[task.status]}>{PROJECTED_STATUS_MARKER[projected()?.status ?? task.status]}</span>{" "}
-                <span bold>{task.agent}</span>{" "}
-                <span dim>|</span>{" "}
-                <span fg={projected()?.box.badge === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{projected()?.box.badge}</span>{" "}
-                <span dim>| {lines().header.split(" | ").at(-1)}</span>
+                <span bold>{group.agent}</span>{" "}
+                <span dim>x{group.totalCount}</span>
               </text>
-              <text dim>{lines().meta}</text>
-              <text dim>{projected()?.box.latestSignal ?? lines().latest}</text>
+              <box flexDirection="row" gap={1}>
+                <For each={group.tasks}>
+                  {(task) => {
+                    const projected = () => projectTaskActivityVms([task], now())[0];
+                    const badge = () => projected()?.box.badge ?? "FG";
+                    const status = () => projected()?.status ?? task.status;
+                    return (
+                      <box
+                        flexDirection="column"
+                        borderStyle="single"
+                        paddingX={1}
+                        onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
+                          // Right button (2) opens context menu; left click is safe in the sidebar.
+                          if (e.button === 2 || e.button === 0) {
+                            e.preventDefault?.();
+                            props.onTaskRightClick(task);
+                          }
+                        }}
+                      >
+                        <text>
+                          <span fg={STATUS_COLOR[task.status]}>{PROJECTED_STATUS_MARKER[status()]}</span>{" "}
+                          <span fg={badge() === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{badge()}</span>
+                        </text>
+                        <text dim>{formatTaskElapsed(task, now())}</text>
+                        <text dim>#{shortTaskId(task)}</text>
+                      </box>
+                    );
+                  }}
+                </For>
+                <Show when={group.hiddenCount > 0}>
+                  <box borderStyle="single" paddingX={1}>
+                    <text dim>+{group.hiddenCount}</text>
+                  </box>
+                </Show>
+              </box>
             </box>
-            );
-          }}
+          )}
         </For>
       </Show>
 

@@ -50,6 +50,45 @@ export interface TaskDetailRow {
   readonly description: string;
 }
 
+export interface AgentTaskGroup {
+  readonly agent: string;
+  readonly tasks: readonly ActiveTask[];
+  readonly totalCount: number;
+  readonly hiddenCount: number;
+}
+
+export interface AgentTaskGroupOptions {
+  readonly maxVisibleTasks?: number;
+  readonly maxTasksPerAgent?: number;
+}
+
+export function projectAgentTaskGroups(
+  tasks: readonly ActiveTask[],
+  options: AgentTaskGroupOptions = {},
+): readonly AgentTaskGroup[] {
+  const maxVisibleTasks = options.maxVisibleTasks ?? 8;
+  const maxTasksPerAgent = options.maxTasksPerAgent ?? 5;
+  const newestFirst = tasks.slice(-maxVisibleTasks).reverse();
+  const groups = new Map<string, ActiveTask[]>();
+
+  for (const task of newestFirst) {
+    const agent = task.agent.trim() || "unknown";
+    const current = groups.get(agent);
+    if (current) current.push(task);
+    else groups.set(agent, [task]);
+  }
+
+  return Array.from(groups, ([agent, groupedTasks]) => {
+    const visible = groupedTasks.slice(0, maxTasksPerAgent);
+    return {
+      agent,
+      tasks: visible,
+      totalCount: groupedTasks.length,
+      hiddenCount: Math.max(0, groupedTasks.length - visible.length),
+    };
+  });
+}
+
 export function shortTaskId(task: ActiveTask): string {
   const id = task.newChildSessionID ?? task.childSessionID;
   return id.length <= 8 ? id : id.slice(0, 8);
