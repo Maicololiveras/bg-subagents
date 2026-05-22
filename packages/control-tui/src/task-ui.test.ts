@@ -6,6 +6,7 @@ import {
   formatTaskCardLines,
   formatTaskDetailRows,
   projectAgentTaskGroups,
+  projectTaskActivityCards,
   shortTaskId,
   taskLatestSignal,
   truncateForUi,
@@ -189,6 +190,33 @@ describe("control-tui task UI labels", () => {
     });
 
     expect(rows.find((row) => row.title === "Error preview")?.description).toBe("boom");
+  });
+
+  it("projects thinking and tool message parts into activity cards", () => {
+    const cards = projectTaskActivityCards([
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "I need to inspect the package scripts before running anything." },
+          { type: "tool", tool: "Bash", state: { status: "completed", input: { command: "pnpm test" } } },
+          { type: "text", text: "Done." },
+        ],
+      },
+    ]);
+
+    expect(cards.map((card) => card.kind)).toEqual(["message", "tool", "thinking"]);
+    expect(cards[1]?.title).toBe("Tool: Bash");
+    expect(cards[1]?.status).toBe("completed");
+    expect(cards[2]?.description).toContain("inspect the package scripts");
+  });
+
+  it("falls back to recent progress events when message parts are unavailable", () => {
+    const cards = projectTaskActivityCards(undefined, ["session created", "progress update"]);
+
+    expect(cards).toEqual([
+      { kind: "event", title: "Event", description: "progress update" },
+      { kind: "event", title: "Event", description: "session created" },
+    ]);
   });
 
 });

@@ -51,6 +51,7 @@ import {
   formatTaskDetailRows,
   formatTaskElapsed,
   projectAgentTaskGroups,
+  projectTaskActivityCards,
   shortTaskId,
 } from "./task-ui.js";
 import { projectTaskActivityVms, projectTaskStatus } from "./activity-projection.js";
@@ -94,6 +95,13 @@ const STATUS_COLOR: Record<ActiveTask["status"], string> = {
   cancelled: "#a3a3a3",
   "bg-detached": "#38bdf8",
 };
+
+const ACTIVITY_CARD_COLOR = {
+  thinking: "#a78bfa",
+  tool: "#38bdf8",
+  message: "#22c55e",
+  event: "#a3a3a3",
+} as const;
 
 const TASK_CARD_LIMIT = 8;
 
@@ -724,6 +732,12 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
     }
 
     const [selectedID, setSelectedID] = createSignal(initialTask.childSessionID);
+    const [overlayNow, setOverlayNow] = createSignal(Date.now());
+    const overlayTick = setInterval(() => setOverlayNow(Date.now()), 1000);
+    const closeOverlay = () => {
+      clearInterval(overlayTick);
+      dialog.clear();
+    };
     dialog.setSize?.("xlarge");
 
     const selectedTask = () => {
@@ -734,12 +748,24 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
       maxVisibleTasks: 20,
       maxTasksPerAgent: 5,
     });
+    const activityCards = () => {
+      overlayNow();
+      const task = selectedTask();
+      const childSessionID = task.newChildSessionID ?? task.childSessionID;
+      try {
+        const messages = (api as { state?: { session?: { messages?: (sessionID: string) => readonly unknown[] } } })
+          .state?.session?.messages?.(childSessionID);
+        return projectTaskActivityCards(messages, task.progressEvents ?? [], { maxCards: 8 });
+      } catch {
+        return projectTaskActivityCards(undefined, task.progressEvents ?? [], { maxCards: 8 });
+      }
+    };
 
     dialog.replace(
       () =>
         Dialog({
           size: "xlarge",
-          onClose: () => dialog.clear(),
+          onClose: closeOverlay,
           children: (
             <box flexDirection="column" padding={1}>
               <text bold fg="#e5e7eb">bg-control | agent activity</text>
@@ -793,7 +819,7 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
 
               <box flexDirection="column" borderStyle="single" paddingX={1}>
                 <text bold fg="#e5e7eb">selected: {selectedTask().agent}</text>
-                <For each={formatTaskDetailRows(selectedTask(), Date.now())}>
+                <For each={formatTaskDetailRows(selectedTask(), overlayNow())}>
                   {(row) => (
                     <text>
                       <span fg="#93c5fd">{row.title}</span>{" "}
@@ -801,12 +827,31 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
                     </text>
                   )}
                 </For>
-                <text dim>Use command palette for move/kill/dismiss actions; Esc closes this panel.</text>
+              </box>
+
+              <box flexDirection="column" borderStyle="single" paddingX={1}>
+                <text bold fg="#e5e7eb">activity cards | thinking / tools / events</text>
+                <Show when={activityCards().length > 0} fallback={<text dim>No child activity captured yet.</text>}>
+                  <For each={activityCards()}>
+                    {(card) => (
+                      <box flexDirection="column" borderStyle="single" paddingX={1}>
+                        <text>
+                          <span fg={ACTIVITY_CARD_COLOR[card.kind]}>{card.kind.toUpperCase()}</span>{" "}
+                          <span bold>{card.title}</span>{" "}
+                          <Show when={card.status}><span dim>[{card.status}]</span></Show>
+                        </text>
+                        <text dim>{card.description}</text>
+                      </box>
+                    )}
+                  </For>
+                </Show>
+                <text dim>Cards read child session messages when OpenCode exposes them; otherwise they fall back to task events.</text>
               </box>
             </box>
           ),
         }),
       () => {
+        clearInterval(overlayTick);
         logger.info("task overlay: closed (esc)");
       },
     );
