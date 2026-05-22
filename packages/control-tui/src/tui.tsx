@@ -43,11 +43,11 @@ import {
 } from "./auto-flip.js";
 import {
   createCodexStatusMonitor,
-  formatCodexStatusLines,
   type CodexStatusSnapshot,
 } from "./codex-status.js";
 import {
   PROJECTED_STATUS_MARKER,
+  formatTaskCardLines,
   formatTaskDetailRows,
   formatTaskElapsed,
   projectAgentTaskGroups,
@@ -120,61 +120,12 @@ interface WidgetProps {
   api: any;
 }
 
-interface SessionTokens {
-  input: number;
-  output: number;
-  reasoning: number;
-  cache_read: number;
-  cache_write: number;
-  cost: number;
-}
-
-function sumSessionTokens(messages: readonly unknown[] | undefined): SessionTokens {
-  const totals: SessionTokens = {
-    input: 0,
-    output: 0,
-    reasoning: 0,
-    cache_read: 0,
-    cache_write: 0,
-    cost: 0,
-  };
-  if (!Array.isArray(messages)) return totals;
-  for (const m of messages) {
-    const info = (m as { info?: { role?: string; tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } }; cost?: number } })?.info;
-    if (info?.role !== "assistant") continue;
-    const t = info.tokens;
-    if (!t) continue;
-    totals.input += t.input ?? 0;
-    totals.output += t.output ?? 0;
-    totals.reasoning += t.reasoning ?? 0;
-    totals.cache_read += t.cache?.read ?? 0;
-    totals.cache_write += t.cache?.write ?? 0;
-    totals.cost += info.cost ?? 0;
-  }
-  return totals;
-}
-
-function formatTokens(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1000000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1000000).toFixed(2)}M`;
-}
-
 function SidebarWidget(props: WidgetProps) {
   // 1-second tick — drives live elapsed counters on every running task.
   // onCleanup ensures the interval stops if the slot unmounts.
   const [now, setNow] = createSignal(Date.now());
   const tickHandle = setInterval(() => setNow(Date.now()), 1000);
   onCleanup(() => clearInterval(tickHandle));
-
-  const policySummary = createMemo(() => {
-    const counts: Record<Mode, number> = { bg: 0, fg: 0, default: 0 };
-    for (const agent of AGENTS) {
-      const mode = props.policies()[agent.name] ?? "default";
-      counts[mode]++;
-    }
-    return counts;
-  });
 
   const taskGroups = createMemo(() =>
     projectAgentTaskGroups(props.activeTasks(), {
@@ -183,114 +134,54 @@ function SidebarWidget(props: WidgetProps) {
     }),
   );
 
-  // Token usage — read from api.state.session.messages(sessionID).
-  // Depends on now() so we re-fetch every second; this is cheap for a sidebar
-  // and guarantees freshness even if the state accessor isn't Solid-reactive.
-  const tokenStats = createMemo<SessionTokens>(() => {
-    now(); // subscribe to tick for periodic refresh
-    const sid = props.sessionID;
-    if (!sid) return { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, cost: 0 };
-    try {
-      const msgs = props.api?.state?.session?.messages?.(sid);
-      return sumSessionTokens(msgs);
-    } catch {
-      return { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, cost: 0 };
-    }
-  });
-
   return (
     <box flexDirection="column" padding={1} borderStyle="single">
       <text bold fg="#e5e7eb">bg-control</text>
 
-      {/* Active tasks (live tracking) — right-click for context menu */}
-      <Show when={taskGroups().length > 0}>
-        <text dim>tasks - grouped; click/right-click block</text>
+      {/* Active tasks (live tracking) — one clean line per agent/task, click for details. */}
+      <Show when={taskGroups().length > 0} fallback={<text dim>No active agents</text>}>
+        <text dim>agents - click card to expand</text>
         <For each={taskGroups()}>
           {(group) => (
             <box flexDirection="column" borderStyle="single" paddingX={1}>
               <text>
+                <span fg="#22c55e">v</span>{" "}
                 <span bold>{group.agent}</span>{" "}
                 <span dim>x{group.totalCount}</span>
               </text>
-              <box flexDirection="row" gap={1}>
-                <For each={group.tasks}>
-                  {(task) => {
-                    const projected = () => projectTaskActivityVms([task], now())[0];
-                    const badge = () => projected()?.box.badge ?? "FG";
-                    const status = () => projected()?.status ?? task.status;
-                    return (
-                      <box
-                        flexDirection="column"
-                        borderStyle="single"
-                        paddingX={1}
-                        onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
-                          // Right button (2) opens context menu; left click is safe in the sidebar.
-                          if (e.button === 2 || e.button === 0) {
-                            e.preventDefault?.();
-                            props.onTaskRightClick(task);
-                          }
-                        }}
-                      >
-                        <text>
-                          <span fg={STATUS_COLOR[task.status]}>{PROJECTED_STATUS_MARKER[status()]}</span>{" "}
-                          <span fg={badge() === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{badge()}</span>
-                        </text>
-                        <text dim>{formatTaskElapsed(task, now())}</text>
-                        <text dim>#{shortTaskId(task)}</text>
-                      </box>
-                    );
-                  }}
-                </For>
-                <Show when={group.hiddenCount > 0}>
-                  <box borderStyle="single" paddingX={1}>
-                    <text dim>+{group.hiddenCount}</text>
-                  </box>
-                </Show>
-              </box>
+              <For each={group.tasks}>
+                {(task) => {
+                  const lines = () => formatTaskCardLines(task, now());
+                  const badge = () => projectTaskActivityVms([task], now())[0]?.box.badge ?? "FG";
+                  return (
+                    <box
+                      flexDirection="column"
+                      borderStyle="single"
+                      paddingX={1}
+                      onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
+                        if (e.button === 2 || e.button === 0) {
+                          e.preventDefault?.();
+                          props.onTaskRightClick(task);
+                        }
+                      }}
+                    >
+                      <text>
+                        <span fg={STATUS_COLOR[task.status]}>{lines().header}</span>
+                      </text>
+                      <text dim>
+                        {lines().latest} · #{shortTaskId(task)} · <span fg={badge() === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{badge()}</span>
+                      </text>
+                    </box>
+                  );
+                }}
+              </For>
+              <Show when={group.hiddenCount > 0}>
+                <text dim>+{group.hiddenCount} more</text>
+              </Show>
             </box>
           )}
         </For>
       </Show>
-
-      <Show when={props.orchestratorLines().length > 0}>
-        <text dim>orchestrator</text>
-        <For each={props.orchestratorLines()}>
-          {(line) => <text dim>{line}</text>}
-        </For>
-      </Show>
-
-      {/* Policy summary */}
-      <text dim>policy</text>
-      <box flexDirection="row" gap={1}>
-        <text><span fg={MODE_COLOR.bg}>{MODE_ICON.bg}</span> {policySummary().bg}</text>
-        <text><span fg={MODE_COLOR.fg}>{MODE_ICON.fg}</span> {policySummary().fg}</text>
-        <text><span fg={MODE_COLOR.default}>{MODE_ICON.default}</span> {policySummary().default}</text>
-      </box>
-
-      {/* Token usage — live, focused on output (what the model produced) */}
-      <Show when={props.sessionID}>
-        <text dim>tokens (out / in)</text>
-        <box flexDirection="row" gap={1}>
-          <text>out {formatTokens(tokenStats().output)}</text>
-          <text dim>in {formatTokens(tokenStats().input)}</text>
-        </box>
-        <Show when={tokenStats().reasoning > 0}>
-          <text dim>reasoning {formatTokens(tokenStats().reasoning)}</text>
-        </Show>
-        <Show when={tokenStats().cache_read + tokenStats().cache_write > 0}>
-          <text dim>
-            cache r:{formatTokens(tokenStats().cache_read)} w:{formatTokens(tokenStats().cache_write)}
-          </text>
-        </Show>
-      </Show>
-
-      {/* Codex status — rendered from monitor snapshot only; never shells from UI render. */}
-      <text dim>codex</text>
-      <For each={formatCodexStatusLines(props.codexStatus())}>
-        {(line) => <text>{line}</text>}
-      </For>
-
-      <text dim>ctrl+p -&gt; "bg-control"</text>
     </box>
   );
 }
