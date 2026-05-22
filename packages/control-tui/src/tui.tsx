@@ -43,13 +43,16 @@ import {
 } from "./auto-flip.js";
 import {
   createCodexStatusMonitor,
-  formatCodexStatusLines,
   type CodexStatusSnapshot,
 } from "./codex-status.js";
 import {
   PROJECTED_STATUS_MARKER,
   formatTaskCardLines,
+  formatTaskDetailRows,
   formatTaskElapsed,
+  projectAgentTaskGroups,
+  projectTaskActivityCards,
+  shortTaskId,
 } from "./task-ui.js";
 import { projectTaskActivityVms, projectTaskStatus } from "./activity-projection.js";
 import {
@@ -93,6 +96,13 @@ const STATUS_COLOR: Record<ActiveTask["status"], string> = {
   "bg-detached": "#38bdf8",
 };
 
+const ACTIVITY_CARD_COLOR = {
+  thinking: "#a78bfa",
+  tool: "#38bdf8",
+  message: "#22c55e",
+  event: "#a3a3a3",
+} as const;
+
 const TASK_CARD_LIMIT = 8;
 
 // ---------------------------------------------------------------------------
@@ -110,46 +120,6 @@ interface WidgetProps {
   api: any;
 }
 
-interface SessionTokens {
-  input: number;
-  output: number;
-  reasoning: number;
-  cache_read: number;
-  cache_write: number;
-  cost: number;
-}
-
-function sumSessionTokens(messages: readonly unknown[] | undefined): SessionTokens {
-  const totals: SessionTokens = {
-    input: 0,
-    output: 0,
-    reasoning: 0,
-    cache_read: 0,
-    cache_write: 0,
-    cost: 0,
-  };
-  if (!Array.isArray(messages)) return totals;
-  for (const m of messages) {
-    const info = (m as { info?: { role?: string; tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } }; cost?: number } })?.info;
-    if (info?.role !== "assistant") continue;
-    const t = info.tokens;
-    if (!t) continue;
-    totals.input += t.input ?? 0;
-    totals.output += t.output ?? 0;
-    totals.reasoning += t.reasoning ?? 0;
-    totals.cache_read += t.cache?.read ?? 0;
-    totals.cache_write += t.cache?.write ?? 0;
-    totals.cost += info.cost ?? 0;
-  }
-  return totals;
-}
-
-function formatTokens(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1000000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1000000).toFixed(2)}M`;
-}
-
 function SidebarWidget(props: WidgetProps) {
   // 1-second tick — drives live elapsed counters on every running task.
   // onCleanup ensures the interval stops if the slot unmounts.
@@ -157,112 +127,61 @@ function SidebarWidget(props: WidgetProps) {
   const tickHandle = setInterval(() => setNow(Date.now()), 1000);
   onCleanup(() => clearInterval(tickHandle));
 
-  const policySummary = createMemo(() => {
-    const counts: Record<Mode, number> = { bg: 0, fg: 0, default: 0 };
-    for (const agent of AGENTS) {
-      const mode = props.policies()[agent.name] ?? "default";
-      counts[mode]++;
-    }
-    return counts;
-  });
-
-  const taskCards = createMemo(() =>
-    props.activeTasks().slice(-TASK_CARD_LIMIT).reverse(),
+  const taskGroups = createMemo(() =>
+    projectAgentTaskGroups(props.activeTasks(), {
+      maxVisibleTasks: TASK_CARD_LIMIT,
+      maxTasksPerAgent: 5,
+    }),
   );
-
-  // Token usage — read from api.state.session.messages(sessionID).
-  // Depends on now() so we re-fetch every second; this is cheap for a sidebar
-  // and guarantees freshness even if the state accessor isn't Solid-reactive.
-  const tokenStats = createMemo<SessionTokens>(() => {
-    now(); // subscribe to tick for periodic refresh
-    const sid = props.sessionID;
-    if (!sid) return { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, cost: 0 };
-    try {
-      const msgs = props.api?.state?.session?.messages?.(sid);
-      return sumSessionTokens(msgs);
-    } catch {
-      return { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, cost: 0 };
-    }
-  });
 
   return (
     <box flexDirection="column" padding={1} borderStyle="single">
       <text bold fg="#e5e7eb">bg-control</text>
 
-      {/* Active tasks (live tracking) — right-click for context menu */}
-      <Show when={taskCards().length > 0}>
-        <text dim>tasks - click/right-click</text>
-        <For each={taskCards()}>
-          {(task) => {
-            const lines = () => formatTaskCardLines(task, now());
-            const projected = () => projectTaskActivityVms([task])[0];
-            return (
-            <box
-              flexDirection="column"
-              borderStyle="single"
-              paddingX={1}
-              onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
-                // Right button (2) opens context menu; left click is safe in the sidebar.
-                if (e.button === 2 || e.button === 0) {
-                  e.preventDefault?.();
-                  props.onTaskRightClick(task);
-                }
-              }}
-            >
+      {/* Active tasks (live tracking) — one clean line per agent/task, click for details. */}
+      <Show when={taskGroups().length > 0} fallback={<text dim>No active agents</text>}>
+        <text dim>agents - click card to expand</text>
+        <For each={taskGroups()}>
+          {(group) => (
+            <box flexDirection="column" borderStyle="single" paddingX={1}>
               <text>
-                <span fg={STATUS_COLOR[task.status]}>{PROJECTED_STATUS_MARKER[projected()?.status ?? task.status]}</span>{" "}
-                <span bold>{task.agent}</span>{" "}
-                <span dim>|</span>{" "}
-                <span fg={projected()?.box.badge === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{projected()?.box.badge}</span>{" "}
-                <span dim>| {lines().header.split(" | ").at(-1)}</span>
+                <span fg="#22c55e">v</span>{" "}
+                <span bold>{group.agent}</span>{" "}
+                <span dim>x{group.totalCount}</span>
               </text>
-              <text dim>{lines().meta}</text>
-              <text dim>{projected()?.box.latestSignal ?? lines().latest}</text>
+              <For each={group.tasks}>
+                {(task) => {
+                  const lines = () => formatTaskCardLines(task, now());
+                  const badge = () => projectTaskActivityVms([task], now())[0]?.box.badge ?? "FG";
+                  return (
+                    <box
+                      flexDirection="column"
+                      borderStyle="single"
+                      paddingX={1}
+                      onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
+                        if (e.button === 2 || e.button === 0) {
+                          e.preventDefault?.();
+                          props.onTaskRightClick(task);
+                        }
+                      }}
+                    >
+                      <text>
+                        <span fg={STATUS_COLOR[task.status]}>{lines().header}</span>
+                      </text>
+                      <text dim>
+                        {lines().latest} · #{shortTaskId(task)} · <span fg={badge() === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{badge()}</span>
+                      </text>
+                    </box>
+                  );
+                }}
+              </For>
+              <Show when={group.hiddenCount > 0}>
+                <text dim>+{group.hiddenCount} more</text>
+              </Show>
             </box>
-            );
-          }}
+          )}
         </For>
       </Show>
-
-      <Show when={props.orchestratorLines().length > 0}>
-        <text dim>orchestrator</text>
-        <For each={props.orchestratorLines()}>
-          {(line) => <text dim>{line}</text>}
-        </For>
-      </Show>
-
-      {/* Policy summary */}
-      <text dim>policy</text>
-      <box flexDirection="row" gap={1}>
-        <text><span fg={MODE_COLOR.bg}>{MODE_ICON.bg}</span> {policySummary().bg}</text>
-        <text><span fg={MODE_COLOR.fg}>{MODE_ICON.fg}</span> {policySummary().fg}</text>
-        <text><span fg={MODE_COLOR.default}>{MODE_ICON.default}</span> {policySummary().default}</text>
-      </box>
-
-      {/* Token usage — live, focused on output (what the model produced) */}
-      <Show when={props.sessionID}>
-        <text dim>tokens (out / in)</text>
-        <box flexDirection="row" gap={1}>
-          <text>out {formatTokens(tokenStats().output)}</text>
-          <text dim>in {formatTokens(tokenStats().input)}</text>
-        </box>
-        <Show when={tokenStats().reasoning > 0}>
-          <text dim>reasoning {formatTokens(tokenStats().reasoning)}</text>
-        </Show>
-        <Show when={tokenStats().cache_read + tokenStats().cache_write > 0}>
-          <text dim>
-            cache r:{formatTokens(tokenStats().cache_read)} w:{formatTokens(tokenStats().cache_write)}
-          </text>
-        </Show>
-      </Show>
-
-      {/* Codex status — rendered from monitor snapshot only; never shells from UI render. */}
-      <text dim>codex</text>
-      <For each={formatCodexStatusLines(props.codexStatus())}>
-        {(line) => <text>{line}</text>}
-      </For>
-
-      <text dim>ctrl+p -&gt; "bg-control"</text>
     </box>
   );
 }
@@ -695,6 +614,140 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
     );
   };
 
+  const openTaskOverlay = (initialTask: ActiveTask) => {
+    const dialog = (api.ui as { dialog?: { replace: (r: () => unknown, onClose?: () => void) => void; clear: () => void; setSize?: (size: "medium" | "large" | "xlarge") => void } }).dialog;
+    const Dialog = (api.ui as { Dialog?: (p: unknown) => unknown }).Dialog;
+    if (!dialog || !Dialog) {
+      openTaskMenu(initialTask);
+      return;
+    }
+
+    const [selectedID, setSelectedID] = createSignal(initialTask.childSessionID);
+    const [overlayNow, setOverlayNow] = createSignal(Date.now());
+    const overlayTick = setInterval(() => setOverlayNow(Date.now()), 1000);
+    const closeOverlay = () => {
+      clearInterval(overlayTick);
+      dialog.clear();
+    };
+    dialog.setSize?.("xlarge");
+
+    const selectedTask = () => {
+      const tasks = registry.tasks();
+      return tasks.find((task) => task.childSessionID === selectedID()) ?? initialTask;
+    };
+    const groups = () => projectAgentTaskGroups(registry.tasks(), {
+      maxVisibleTasks: 20,
+      maxTasksPerAgent: 5,
+    });
+    const activityCards = () => {
+      overlayNow();
+      const task = selectedTask();
+      const childSessionID = task.newChildSessionID ?? task.childSessionID;
+      try {
+        const messages = (api as { state?: { session?: { messages?: (sessionID: string) => readonly unknown[] } } })
+          .state?.session?.messages?.(childSessionID);
+        return projectTaskActivityCards(messages, task.progressEvents ?? [], { maxCards: 8 });
+      } catch {
+        return projectTaskActivityCards(undefined, task.progressEvents ?? [], { maxCards: 8 });
+      }
+    };
+
+    dialog.replace(
+      () =>
+        Dialog({
+          size: "xlarge",
+          onClose: closeOverlay,
+          children: (
+            <box flexDirection="column" padding={1}>
+              <text bold fg="#e5e7eb">bg-control | agent activity</text>
+              <text dim>click a block to inspect; actions stay inside this panel</text>
+
+              <For each={groups()}>
+                {(group) => (
+                  <box flexDirection="column" borderStyle="single" paddingX={1}>
+                    <text>
+                      <span bold>{group.agent}</span>{" "}
+                      <span dim>x{group.totalCount}</span>
+                    </text>
+                    <box flexDirection="row" gap={1}>
+                      <For each={group.tasks}>
+                        {(task) => {
+                          const projected = () => projectTaskActivityVms([task], Date.now())[0];
+                          const isSelected = () => selectedID() === task.childSessionID;
+                          const badge = () => projected()?.box.badge ?? "FG";
+                          const status = () => projected()?.status ?? task.status;
+                          return (
+                            <box
+                              flexDirection="column"
+                              borderStyle="single"
+                              paddingX={1}
+                              onMouseDown={(e: { button: number; preventDefault?: () => void }) => {
+                                if (e.button === 0 || e.button === 2) {
+                                  e.preventDefault?.();
+                                  setSelectedID(task.childSessionID);
+                                }
+                              }}
+                            >
+                              <text>
+                                <span fg={isSelected() ? "#facc15" : STATUS_COLOR[task.status]}>{PROJECTED_STATUS_MARKER[status()]}</span>{" "}
+                                <span fg={badge() === "BG" ? MODE_COLOR.bg : MODE_COLOR.fg}>{badge()}</span>
+                              </text>
+                              <text dim>{formatTaskElapsed(task, Date.now())}</text>
+                              <text dim>#{shortTaskId(task)}</text>
+                            </box>
+                          );
+                        }}
+                      </For>
+                      <Show when={group.hiddenCount > 0}>
+                        <box borderStyle="single" paddingX={1}>
+                          <text dim>+{group.hiddenCount}</text>
+                        </box>
+                      </Show>
+                    </box>
+                  </box>
+                )}
+              </For>
+
+              <box flexDirection="column" borderStyle="single" paddingX={1}>
+                <text bold fg="#e5e7eb">selected: {selectedTask().agent}</text>
+                <For each={formatTaskDetailRows(selectedTask(), overlayNow())}>
+                  {(row) => (
+                    <text>
+                      <span fg="#93c5fd">{row.title}</span>{" "}
+                      <span dim>{row.description}</span>
+                    </text>
+                  )}
+                </For>
+              </box>
+
+              <box flexDirection="column" borderStyle="single" paddingX={1}>
+                <text bold fg="#e5e7eb">activity cards | thinking / tools / events</text>
+                <Show when={activityCards().length > 0} fallback={<text dim>No child activity captured yet.</text>}>
+                  <For each={activityCards()}>
+                    {(card) => (
+                      <box flexDirection="column" borderStyle="single" paddingX={1}>
+                        <text>
+                          <span fg={ACTIVITY_CARD_COLOR[card.kind]}>{card.kind.toUpperCase()}</span>{" "}
+                          <span bold>{card.title}</span>{" "}
+                          <Show when={card.status}><span dim>[{card.status}]</span></Show>
+                        </text>
+                        <text dim>{card.description}</text>
+                      </box>
+                    )}
+                  </For>
+                </Show>
+                <text dim>Cards read child session messages when OpenCode exposes them; otherwise they fall back to task events.</text>
+              </box>
+            </box>
+          ),
+        }),
+      () => {
+        clearInterval(overlayTick);
+        logger.info("task overlay: closed (esc)");
+      },
+    );
+  };
+
   const applyToAll = (mode: Mode, label: string) => {
     const next: Record<string, Mode> = {};
     for (const agent of AGENTS) {
@@ -730,7 +783,7 @@ const Tui: TuiPlugin = async (api: TuiPluginApi) => {
             activeTasks={registry.tasks}
             codexStatus={codexStatus}
             orchestratorLines={() => formatOrchestratorActivityLines(orchestratorActivity.snippets())}
-            onTaskRightClick={openTaskMenu}
+            onTaskRightClick={openTaskOverlay}
             sessionID={slotProps?.session_id}
             api={api}
           />

@@ -5,6 +5,8 @@ import { projectTaskActivityVms } from "./activity-projection.js";
 import {
   formatTaskCardLines,
   formatTaskDetailRows,
+  projectAgentTaskGroups,
+  projectTaskActivityCards,
   shortTaskId,
   taskLatestSignal,
   truncateForUi,
@@ -22,6 +24,43 @@ const baseTask: ActiveTask = {
 };
 
 describe("control-tui task UI labels", () => {
+  it("groups newest tasks by agent for compact activity lanes", () => {
+    const groups = projectAgentTaskGroups([
+      { ...baseTask, childSessionID: "old-build", agent: "build", started: 1_000 },
+      { ...baseTask, childSessionID: "review-1", agent: "reviewer", started: 2_000 },
+      { ...baseTask, childSessionID: "new-build", agent: "build", started: 3_000 },
+    ], { maxVisibleTasks: 8, maxTasksPerAgent: 5 });
+
+    expect(groups.map((group) => group.agent)).toEqual(["build", "reviewer"]);
+    expect(groups[0]?.tasks.map((task) => task.childSessionID)).toEqual(["new-build", "old-build"]);
+    expect(groups[0]?.totalCount).toBe(2);
+    expect(groups[0]?.hiddenCount).toBe(0);
+  });
+
+  it("caps visible grouped tasks and reports hidden overflow", () => {
+    const tasks = Array.from({ length: 7 }, (_, index): ActiveTask => ({
+      ...baseTask,
+      childSessionID: `build-${index}`,
+      agent: "build",
+      started: index,
+    }));
+
+    const [group] = projectAgentTaskGroups(tasks, { maxVisibleTasks: 8, maxTasksPerAgent: 5 });
+
+    expect(group?.tasks.map((task) => task.childSessionID)).toEqual(["build-6", "build-5", "build-4", "build-3", "build-2"]);
+    expect(group?.totalCount).toBe(7);
+    expect(group?.hiddenCount).toBe(2);
+  });
+
+  it("falls back to an unknown lane for missing agent names", () => {
+    const [group] = projectAgentTaskGroups([
+      { ...baseTask, childSessionID: "missing-agent", agent: "" },
+    ]);
+
+    expect(group?.agent).toBe("unknown");
+    expect(group?.tasks[0]?.childSessionID).toBe("missing-agent");
+  });
+
   it("projects FG and BG tasks into the same activity VM contract", () => {
     const fgTask: ActiveTask = {
       ...baseTask,
@@ -151,6 +190,33 @@ describe("control-tui task UI labels", () => {
     });
 
     expect(rows.find((row) => row.title === "Error preview")?.description).toBe("boom");
+  });
+
+  it("projects thinking and tool message parts into activity cards", () => {
+    const cards = projectTaskActivityCards([
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "I need to inspect the package scripts before running anything." },
+          { type: "tool", tool: "Bash", state: { status: "completed", input: { command: "pnpm test" } } },
+          { type: "text", text: "Done." },
+        ],
+      },
+    ]);
+
+    expect(cards.map((card) => card.kind)).toEqual(["message", "tool", "thinking"]);
+    expect(cards[1]?.title).toBe("Tool: Bash");
+    expect(cards[1]?.status).toBe("completed");
+    expect(cards[2]?.description).toContain("inspect the package scripts");
+  });
+
+  it("falls back to recent progress events when message parts are unavailable", () => {
+    const cards = projectTaskActivityCards(undefined, ["session created", "progress update"]);
+
+    expect(cards).toEqual([
+      { kind: "event", title: "Event", description: "progress update" },
+      { kind: "event", title: "Event", description: "session created" },
+    ]);
   });
 
 });

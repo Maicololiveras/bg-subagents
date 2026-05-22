@@ -50,6 +50,145 @@ export interface TaskDetailRow {
   readonly description: string;
 }
 
+export interface AgentTaskGroup {
+  readonly agent: string;
+  readonly tasks: readonly ActiveTask[];
+  readonly totalCount: number;
+  readonly hiddenCount: number;
+}
+
+export interface AgentTaskGroupOptions {
+  readonly maxVisibleTasks?: number;
+  readonly maxTasksPerAgent?: number;
+}
+
+export type TaskActivityCardKind = "thinking" | "tool" | "message" | "event";
+
+export interface TaskActivityCard {
+  readonly kind: TaskActivityCardKind;
+  readonly title: string;
+  readonly description: string;
+  readonly status?: string;
+}
+
+export interface TaskActivityCardOptions {
+  readonly maxCards?: number;
+  readonly maxDescriptionLength?: number;
+}
+
+interface MessageLike {
+  readonly role?: string;
+  readonly parts?: readonly unknown[];
+  readonly message?: { readonly parts?: readonly unknown[] };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" ? value as Record<string, unknown> : undefined;
+}
+
+function stringField(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function toolTitle(part: Record<string, unknown>): string {
+  return stringField(part["tool"]) ?? stringField(part["name"]) ?? stringField(part["title"]) ?? "tool";
+}
+
+function toolStatus(part: Record<string, unknown>): string | undefined {
+  const state = asRecord(part["state"]);
+  return stringField(state?.["status"]) ?? stringField(part["status"]);
+}
+
+function partDescription(part: Record<string, unknown>, maxLength: number): string {
+  const state = asRecord(part["state"]);
+  const input = asRecord(state?.["input"]) ?? asRecord(part["input"]);
+  const output = state?.["output"] ?? part["output"];
+  const text =
+    stringField(part["text"]) ??
+    stringField(part["content"]) ??
+    stringField(state?.["title"]) ??
+    stringField(output) ??
+    (input ? JSON.stringify(input) : undefined);
+  return truncateForUi(text, maxLength);
+}
+
+export function projectTaskActivityCards(
+  messages: readonly unknown[] | undefined,
+  fallbackEvents: readonly string[] = [],
+  options: TaskActivityCardOptions = {},
+): readonly TaskActivityCard[] {
+  const maxCards = options.maxCards ?? 8;
+  const maxDescriptionLength = options.maxDescriptionLength ?? 120;
+  const cards: TaskActivityCard[] = [];
+
+  for (const rawMessage of messages ?? []) {
+    const message = asRecord(rawMessage) as MessageLike | undefined;
+    const parts = message?.parts ?? message?.message?.parts ?? [];
+    for (const rawPart of parts) {
+      const part = asRecord(rawPart);
+      if (!part) continue;
+      const type = stringField(part["type"]);
+      if (type === "reasoning" || type === "thinking") {
+        cards.push({
+          kind: "thinking",
+          title: "Thinking",
+          description: partDescription(part, maxDescriptionLength),
+        });
+      } else if (type === "tool" || type === "tool_call" || part["tool"]) {
+        const status = toolStatus(part);
+        cards.push({
+          kind: "tool",
+          title: `Tool: ${toolTitle(part)}`,
+          description: partDescription(part, maxDescriptionLength),
+          ...(status ? { status } : {}),
+        });
+      } else if (type === "text" && message?.role === "assistant") {
+        cards.push({
+          kind: "message",
+          title: "Assistant",
+          description: partDescription(part, maxDescriptionLength),
+        });
+      }
+    }
+  }
+
+  const recentCards = cards.filter((card) => card.description !== EMPTY_VALUE).slice(-maxCards).reverse();
+  if (recentCards.length > 0) return recentCards;
+
+  return fallbackEvents.slice(-maxCards).reverse().map((event) => ({
+    kind: "event" as const,
+    title: "Event",
+    description: truncateForUi(event, maxDescriptionLength),
+  }));
+}
+
+export function projectAgentTaskGroups(
+  tasks: readonly ActiveTask[],
+  options: AgentTaskGroupOptions = {},
+): readonly AgentTaskGroup[] {
+  const maxVisibleTasks = options.maxVisibleTasks ?? 8;
+  const maxTasksPerAgent = options.maxTasksPerAgent ?? 5;
+  const newestFirst = tasks.slice(-maxVisibleTasks).reverse();
+  const groups = new Map<string, ActiveTask[]>();
+
+  for (const task of newestFirst) {
+    const agent = task.agent.trim() || "unknown";
+    const current = groups.get(agent);
+    if (current) current.push(task);
+    else groups.set(agent, [task]);
+  }
+
+  return Array.from(groups, ([agent, groupedTasks]) => {
+    const visible = groupedTasks.slice(0, maxTasksPerAgent);
+    return {
+      agent,
+      tasks: visible,
+      totalCount: groupedTasks.length,
+      hiddenCount: Math.max(0, groupedTasks.length - visible.length),
+    };
+  });
+}
+
 export function shortTaskId(task: ActiveTask): string {
   const id = task.newChildSessionID ?? task.childSessionID;
   return id.length <= 8 ? id : id.slice(0, 8);
